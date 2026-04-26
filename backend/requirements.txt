@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+sqlalchemy
+google-generativeai
+pytesseract
+spacy
+thefuzz
+python-multipart
+pillow
+pdfplumber
+pydantic
+pydantic-settings
