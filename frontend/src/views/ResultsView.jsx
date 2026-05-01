@@ -5,7 +5,15 @@ import { CheckCircle, AlertTriangle, XCircle, ChevronLeft, FileText } from 'luci
 
 const API_BASE_URL = '/api';
 
-const FIELD_LABELS = { name: 'Name', dob: 'Date of Birth', address: 'Address', city: 'City' };
+const FIELD_LABELS = { 
+  name: 'Name', 
+  dob: 'Date of Birth', 
+  address: 'Address', 
+  city: 'City',
+  candidate_name: 'Candidate Name',
+  degree_title: 'Degree Title',
+  date_year: 'Date/Year'
+};
 
 export default function ResultsView() {
   const { sessionId } = useParams();
@@ -35,19 +43,9 @@ export default function ResultsView() {
     return <div className="text-center mt-20 text-red-500 font-medium">Failed to load results.</div>;
   }
 
-  const { overall_score, eligible, message, documents, comparisons } = results;
+  const { overall_score, eligible, message, documents, comparisons, category_results } = results;
   const percentage = Math.round((overall_score || 0) * 100);
 
-  // Deduplicate comparisons: keep only one entry per unique doc pair
-  const seenPairs = new Set();
-  const uniqueComparisons = (comparisons || []).filter(comp => {
-    const key = [comp.doc1_id, comp.doc2_id].sort().join('|');
-    if (seenPairs.has(key)) return false;
-    seenPairs.add(key);
-    return true;
-  });
-
-  // Build a map of doc id -> filename for comparison headers
   const docMap = Object.fromEntries((documents || []).map(d => [d.id, d.filename]));
 
   let StatusIcon = AlertTriangle;
@@ -63,6 +61,111 @@ export default function ResultsView() {
     statusColor = 'text-red-500';
     bgStatus = 'bg-red-50 border-red-200';
   }
+
+  const getCategoryDocs = (cat) => documents.filter(d => d.category === cat);
+  const getCategoryComparisons = (cat) => {
+    const seen = new Set();
+    return (comparisons || []).filter(c => c.category === cat).filter(comp => {
+      const key = [comp.doc1_id, comp.doc2_id].sort().join('|');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+
+  const renderCategoryPanel = (title, catKey, docFields) => {
+    const catResult = (category_results || []).find(c => c.category === catKey);
+    const catDocs = getCategoryDocs(catKey);
+    const catComps = getCategoryComparisons(catKey);
+    const scorePct = catResult ? Math.round(catResult.similarity_score * 100) : 0;
+    
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden mt-8">
+        <div className="px-6 py-5 border-b border-slate-200 bg-slate-50 flex justify-between items-center">
+          <h3 className="text-xl font-bold text-slate-800">{title}</h3>
+          {catResult && (
+            <span className={`px-4 py-1.5 rounded-full text-sm font-bold ${catResult.is_valid ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+              Category Score: {scorePct}%
+            </span>
+          )}
+        </div>
+        
+        <div className="p-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+            {catDocs.map((doc, idx) => (
+              <div key={doc.id} className="bg-slate-50 rounded-xl border border-slate-100 p-5">
+                <div className="flex items-center mb-3 border-b border-slate-200 pb-2">
+                  <FileText className="w-4 h-4 text-indigo-400 mr-2" />
+                  <span className="font-semibold text-slate-700 truncate">{doc.filename}</span>
+                  <span className="ml-auto text-xs font-bold text-slate-400 uppercase">{doc.document_type?.replace(/_/g, ' ')}</span>
+                </div>
+                <div className="space-y-2">
+                  {docFields.map(field => (
+                    <div key={field} className="flex flex-col">
+                      <span className="text-[10px] text-slate-400 font-bold uppercase">{FIELD_LABELS[field]}</span>
+                      <span className="text-sm text-slate-800 font-medium">
+                        {doc.extracted_data?.[field] || <span className="text-slate-300 italic">Not found</span>}
+                      </span>
+                    </div>
+                  ))}
+                  {doc.extracted_data && Object.keys(doc.extracted_data)
+                    .filter(f => !docFields.includes(f) && doc.extracted_data[f])
+                    .map(field => (
+                      <div key={field} className="flex flex-col mt-2 pt-2 border-t border-slate-100">
+                        <span className="text-[10px] text-slate-400 font-bold uppercase">{FIELD_LABELS[field] || field}</span>
+                        <span className="text-sm text-slate-800 font-medium">
+                          {doc.extracted_data[field]}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {catComps.length > 0 && (
+            <div>
+              <h4 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-4">Pairwise Comparisons</h4>
+              <div className="space-y-4">
+                {catComps.map((comp, idx) => {
+                  const doc1Name = docMap[comp.doc1_id] || comp.doc1_id;
+                  const doc2Name = docMap[comp.doc2_id] || comp.doc2_id;
+                  const pairScore = Math.round(comp.average_score * 100);
+                  return (
+                    <div key={idx} className="bg-white border border-slate-200 rounded-xl p-4">
+                      <div className="flex items-center justify-between mb-3 border-b border-slate-100 pb-2">
+                        <div className="text-xs font-semibold text-slate-500 truncate max-w-sm">
+                          <span className="text-slate-700">{doc1Name}</span> <span className="mx-1 text-slate-400">vs</span> <span className="text-slate-700">{doc2Name}</span>
+                        </div>
+                        <span className={`text-xs font-bold px-2 py-1 rounded-md ${pairScore >= 90 ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>
+                          {pairScore}% Match
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {Object.entries(comp.field_scores).map(([field, score]) => {
+                          const pct = Math.round(score * 100);
+                          const color = pct >= 85 ? 'bg-emerald-500' : pct >= 60 ? 'bg-yellow-500' : 'bg-red-500';
+                          return (
+                            <div key={field} className="flex items-center justify-between text-xs">
+                              <span className="w-24 font-medium text-slate-600 capitalize">{FIELD_LABELS[field] || field}</span>
+                              <div className="flex-1 bg-slate-100 rounded-full h-1.5 mx-3">
+                                <div className={`h-1.5 rounded-full ${color}`} style={{ width: `${pct}%` }} />
+                              </div>
+                              <span className="w-8 text-right font-bold text-slate-700">{pct}%</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="max-w-5xl mx-auto space-y-8 pb-12">
@@ -88,7 +191,6 @@ export default function ResultsView() {
             </div>
           </div>
 
-          {/* Circular score gauge */}
           <div className="w-32 h-32 relative flex-shrink-0">
             <svg viewBox="0 0 36 36" className="w-full h-full -rotate-90">
               <path className="stroke-black/5" strokeWidth="3" fill="none"
@@ -107,97 +209,61 @@ export default function ResultsView() {
         </div>
       </div>
 
-      {/* Extracted data per document */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {documents.map((doc, idx) => (
-          <div key={doc.id} className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm hover:shadow-md transition-shadow">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-4 mb-4">
-              <div className="flex items-center overflow-hidden">
-                <FileText className="w-5 h-5 text-indigo-400 mr-2 flex-shrink-0" />
-                <h3 className="text-base font-bold text-slate-800 truncate">{doc.filename}</h3>
-              </div>
-              <span className="ml-2 px-3 py-1 bg-slate-100 text-slate-600 text-xs font-bold rounded-full uppercase tracking-wider flex-shrink-0">
-                Doc {idx + 1}
-              </span>
-            </div>
+      {renderCategoryPanel("Identification Proof", "IDENTIFICATION", ["name", "dob"])}
+      {renderCategoryPanel("Address Proof", "ADDRESS", ["address", "city"])}
+      {renderCategoryPanel("Non-ECR Proof", "NON_ECR", ["candidate_name", "degree_title", "date_year"])}
 
-            <div className="space-y-4">
-              {['name', 'dob', 'address', 'city'].map(field => (
-                <div key={field} className="flex flex-col">
-                  <span className="text-xs text-slate-400 font-semibold uppercase tracking-wider mb-1">
-                    {FIELD_LABELS[field]}
-                  </span>
-                  <span className="text-slate-800 font-medium break-words">
-                    {doc.extracted_data?.[field] || (
-                      <span className="text-slate-300 italic font-normal">Not found</span>
-                    )}
-                  </span>
-                </div>
-              ))}
-            </div>
+      {/* Cross-Category matches */}
+      {getCategoryComparisons("CROSS_CATEGORY").length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden mt-8">
+          <div className="px-6 py-5 border-b border-slate-200 bg-indigo-50 flex justify-between items-center">
+            <h3 className="text-xl font-bold text-indigo-900">Global Cross-Category Matches</h3>
           </div>
-        ))}
-      </div>
-
-      {/* Cross-verification table */}
-      {uniqueComparisons.length > 0 && (
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
-          <div className="px-6 py-5 border-b border-slate-200 bg-slate-50">
-            <h3 className="text-xl font-bold text-slate-800">Cross-Verification Details</h3>
-          </div>
-          <div className="divide-y divide-slate-100">
-            {uniqueComparisons.map((comp, idx) => {
-              const doc1Name = docMap[comp.doc1_id] || comp.doc1_id;
-              const doc2Name = docMap[comp.doc2_id] || comp.doc2_id;
-              const pairScore = Math.round(comp.average_score * 100);
-              return (
-                <div key={idx} className="p-6">
-                  <div className="flex items-center justify-between mb-4">
-                    <p className="text-sm font-semibold text-slate-500">
-                      <span className="text-slate-700">{doc1Name}</span>
-                      <span className="mx-2 text-slate-400">vs</span>
-                      <span className="text-slate-700">{doc2Name}</span>
-                    </p>
-                    <span className={`text-sm font-bold px-3 py-1 rounded-full ${pairScore >= 90 ? 'bg-emerald-100 text-emerald-700' : pairScore >= 70 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}`}>
-                      Pair Score: {pairScore}%
-                    </span>
-                  </div>
-                  <table className="w-full text-left">
-                    <thead>
-                      <tr className="text-slate-400 font-semibold text-xs uppercase tracking-wider border-b border-slate-100">
-                        <th className="pb-2 px-2">Field</th>
-                        <th className="pb-2 px-2">Similarity</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-50">
+          <div className="p-6">
+            <p className="text-slate-500 mb-6 text-sm">
+              The following common fields were automatically compared across different document categories to ensure consistency.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {getCategoryComparisons("CROSS_CATEGORY").map((comp, idx) => {
+                const doc1Name = docMap[comp.doc1_id] || comp.doc1_id;
+                const doc2Name = docMap[comp.doc2_id] || comp.doc2_id;
+                const pairScore = Math.round(comp.average_score * 100);
+                return (
+                  <div key={idx} className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+                    <div className="flex flex-col mb-4 border-b border-slate-100 pb-3">
+                      <div className="flex justify-between items-start mb-2">
+                        <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Document Pair</span>
+                        <span className={`text-xs font-bold px-2 py-1 rounded-md ${pairScore >= 90 ? 'bg-emerald-50 text-emerald-600' : pairScore >= 70 ? 'bg-yellow-50 text-yellow-600' : 'bg-red-50 text-red-600'}`}>
+                          {pairScore}% Match
+                        </span>
+                      </div>
+                      <div className="text-sm font-semibold text-slate-700 truncate">{doc1Name}</div>
+                      <div className="text-xs text-slate-400 italic my-0.5">compared with</div>
+                      <div className="text-sm font-semibold text-slate-700 truncate">{doc2Name}</div>
+                    </div>
+                    <div className="space-y-3">
                       {Object.entries(comp.field_scores).map(([field, score]) => {
                         const pct = Math.round(score * 100);
                         const color = pct >= 85 ? 'bg-emerald-500' : pct >= 60 ? 'bg-yellow-500' : 'bg-red-500';
-                        const textColor = pct >= 85 ? 'text-emerald-600' : pct >= 60 ? 'text-yellow-600' : 'text-red-600';
                         return (
-                          <tr key={field}>
-                            <td className="py-3 px-2 font-medium text-slate-700 w-1/4 capitalize">
-                              {FIELD_LABELS[field] || field}
-                            </td>
-                            <td className="py-3 px-2 w-3/4">
-                              <div className="flex items-center gap-3">
-                                <div className="flex-1 bg-slate-200 rounded-full h-2 overflow-hidden">
-                                  <div className={`h-2 rounded-full ${color}`} style={{ width: `${pct}%` }} />
-                                </div>
-                                <span className={`text-sm font-bold w-10 text-right ${textColor}`}>{pct}%</span>
-                              </div>
-                            </td>
-                          </tr>
+                          <div key={field} className="flex items-center justify-between text-xs">
+                            <span className="w-24 font-medium text-slate-600 capitalize">{FIELD_LABELS[field] || field}</span>
+                            <div className="flex-1 bg-slate-100 rounded-full h-1.5 mx-3">
+                              <div className={`h-1.5 rounded-full ${color}`} style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="w-8 text-right font-bold text-slate-700">{pct}%</span>
+                          </div>
                         );
                       })}
-                    </tbody>
-                  </table>
-                </div>
-              );
-            })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
+
     </div>
   );
 }

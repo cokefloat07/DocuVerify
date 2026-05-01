@@ -1,5 +1,5 @@
-from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
-from typing import List
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
+from typing import List, Optional
 import shutil
 import uuid
 import os
@@ -14,36 +14,50 @@ router = APIRouter(prefix="/upload", tags=["Upload"])
 
 @router.post("/", response_model=UploadResponse)
 async def upload_documents(
-    files: List[UploadFile] = File(...),
+    file: UploadFile = File(...),
+    category: str = Form(...),
+    document_type: str = Form(...),
+    session_id: Optional[str] = Form(None),
     db: Session = Depends(get_db)
 ):
-    if len(files) > 5:
-        raise HTTPException(status_code=400, detail="Maximum 5 files allowed.")
-    
-    session_id = str(uuid.uuid4())
+    if not session_id:
+        session_id = str(uuid.uuid4())
+        session_db = VerificationSession(id=session_id)
+        db.add(session_db)
+    else:
+        session_db = db.query(VerificationSession).filter(VerificationSession.id == session_id).first()
+        if not session_db:
+            session_db = VerificationSession(id=session_id)
+            db.add(session_db)
+            
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     
-    session_db = VerificationSession(id=session_id)
-    db.add(session_db)
-    
-    saved_files = []
-    
-    for file in files:
-        ext = Path(file.filename).suffix.lower()
-        if ext not in [".pdf", ".jpg", ".jpeg", ".png"]:
-            raise HTTPException(status_code=400, detail=f"Invalid file type: {file.filename}")
-            
-        file_id = str(uuid.uuid4())
-        safe_filename = f"{file_id}{ext}"
-        file_path = os.path.join(settings.UPLOAD_DIR, safe_filename)
+    ext = Path(file.filename).suffix.lower()
+    if ext not in [".pdf", ".jpg", ".jpeg", ".png"]:
+        raise HTTPException(status_code=400, detail=f"Invalid file type: {file.filename}")
         
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-            
-        doc = Document(id=file_id, session_id=session_id, filename=file.filename, file_path=file_path)
-        db.add(doc)
-        saved_files.append(file.filename)
+    file_id = str(uuid.uuid4())
+    safe_filename = f"{file_id}{ext}"
+    file_path = os.path.join(settings.UPLOAD_DIR, safe_filename)
+    
+    with open(file_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
         
+    doc = Document(
+        id=file_id, 
+        session_id=session_id, 
+        filename=file.filename, 
+        file_path=file_path,
+        category=category,
+        document_type=document_type
+    )
+    db.add(doc)
     db.commit()
+    db.refresh(session_db)
     
-    return UploadResponse(session_id=session_id, filenames=saved_files)
+    documents = [
+        {"filename": d.filename, "category": d.category, "document_type": d.document_type}
+        for d in session_db.documents
+    ]
+    
+    return UploadResponse(session_id=session_id, documents=documents)

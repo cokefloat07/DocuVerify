@@ -5,7 +5,7 @@ from typing import Dict, Any
 from ..config import settings
 
 
-def extract_with_gemini(file_path: str) -> Dict[str, Any]:
+def extract_with_gemini(file_path: str, category: str = None) -> Dict[str, Any]:
     if not settings.GEMINI_API_KEY:
         raise Exception("GEMINI_API_KEY is not configured.")
 
@@ -28,15 +28,21 @@ def extract_with_gemini(file_path: str) -> Dict[str, Any]:
         mime_type = "application/pdf"
 
     prompt = (
-        'Extract the following fields from this identity document and return ONLY valid JSON '
+        'Extract all the available fields from this document and return ONLY valid JSON '
         'with no markdown formatting or extra text: '
-        '{"name": "...", "dob": "...", "address": "...", "city": "..."}. '
-        'Use exactly these 4 keys. If a field is not found, use null. '
-        'For dob use format DD/MM/YYYY if possible.'
+        '{"name": "...", "dob": "...", "address": "...", "city": "...", "degree_title": "...", "candidate_name": "...", "date_year": "..."}. '
+        'Use exactly these keys. If a field is not found or not applicable to this document, use null. '
+        'For dob use format DD/MM/YYYY if possible. '
+        'RULES: '
+        '1. If this is a Birth Certificate and the child\'s name is only a first name, '
+        'construct the full name by combining the child\'s name with the father\'s name and surname (if present) to form the full "name" field. '
+        'For example, if the child is ANCHIT and the father is JAYANT S. CHEDGE, extract ANCHIT JAYANT CHEDGE. '
+        '2. For Address extraction, do NOT include prefixes like S/O, C/O, W/O, D/O, or the guardian\'s name in the "address" field. '
+        'The address must only contain physical location details (street, area, city, pincode, etc.).'
     )
 
     # Try gemini-2.5-flash first (avoids quota issues on 2.0-flash)
-    for model_name in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]:
+    for model_name in ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.5-flash"]:
         try:
             response = client.models.generate_content(
                 model=model_name,

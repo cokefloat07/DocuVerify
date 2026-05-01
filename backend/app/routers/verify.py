@@ -1,12 +1,10 @@
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 from ..database import get_db
-from ..models.models import VerificationSession, Document, ComparisonResult
+from ..models.models import VerificationSession, Document, ComparisonResult, CategoryResult
 from ..schemas.schemas import VerifyResponse
 from ..services.extraction_service import extract_document_data
-from ..services.comparison_service import compare_extracted_data
-from ..services.eligibility_service import determine_eligibility
-import itertools
+from ..services.category_service import verify_session_documents, determine_final_eligibility
 
 router = APIRouter(prefix="/verify", tags=["Verify"])
 
@@ -19,63 +17,79 @@ async def verify_session(session_id: str, db: Session = Depends(get_db)):
     if not session.documents:
         raise HTTPException(status_code=400, detail="No documents in session")
 
-    # Idempotency guard: if already verified, return cached result
+    # Group docs by category
+    id_docs = [d for d in session.documents if d.category == "IDENTIFICATION"]
+    addr_docs = [d for d in session.documents if d.category == "ADDRESS"]
+    non_ecr_docs = [d for d in session.documents if d.category == "NON_ECR"]
+
+    if len(id_docs) < 3: # Assuming adult case minimum 3
+        raise HTTPException(status_code=400, detail=f"Minimum 3 IDENTIFICATION documents required. Found {len(id_docs)}")
+    if len(addr_docs) < 1:
+        raise HTTPException(status_code=400, detail=f"Minimum 1 ADDRESS document required. Found {len(addr_docs)}")
+    if len(non_ecr_docs) < 1:
+        raise HTTPException(status_code=400, detail=f"Minimum 1 NON_ECR document required. Found {len(non_ecr_docs)}")
+
+    # Idempotency guard
     if session.overall_score is not None:
-        print(f"[Verify] Session {session_id} already verified. Returning cached result.")
         return VerifyResponse(
             session_id=session_id,
             overall_score=session.overall_score,
             eligible=session.eligible,
-            message=session.message
+            message=session.message,
+            category_scores=session.category_scores
         )
 
     # Extraction
     for doc in session.documents:
         if not doc.extracted_data:
-            print(f"[Verify] Extracting from: {doc.file_path}")
-            extracted = extract_document_data(doc.file_path)
-            print(f"[Verify] Extracted: {extracted}")
+            extracted = extract_document_data(doc.file_path, doc.category)
             doc.extracted_data = extracted
             db.add(doc)
-
     db.commit()
-    db.refresh(session)
 
-    # Cross Verification — build pairs once
-    docs = session.documents
-    comparisons_avg = []
+    # Global Verification
+    overall_score, comparisons, category_scores = verify_session_documents(session.documents)
 
-    if len(docs) > 1:
-        pairs = list(itertools.combinations(docs, 2))
-        for d1, d2 in pairs:
-            scores = compare_extracted_data(d1.extracted_data or {}, d2.extracted_data or {})
-            valid_scores = list(scores.values())
-            avg_score = sum(valid_scores) / len(valid_scores) if valid_scores else 0.0
+    # Save Comparisons
+    for comp in comparisons:
+        db.add(ComparisonResult(session_id=session_id, **comp))
 
-            comp = ComparisonResult(
-                session_id=session_id,
-                doc1_id=d1.id,
-                doc2_id=d2.id,
-                field_scores=scores,
-                average_score=avg_score
-            )
-            db.add(comp)
-            comparisons_avg.append(avg_score)
+    # Save Category Results
+    id_result = CategoryResult(
+        session_id=session_id, 
+        category="IDENTIFICATION", 
+        similarity_score=category_scores["IDENTIFICATION"], 
+        is_valid=(category_scores["IDENTIFICATION"] >= 0.90)
+    )
+    addr_result = CategoryResult(
+        session_id=session_id, 
+        category="ADDRESS", 
+        similarity_score=category_scores["ADDRESS"], 
+        is_valid=(category_scores["ADDRESS"] >= 0.80)
+    )
+    non_ecr_result = CategoryResult(
+        session_id=session_id, 
+        category="NON_ECR", 
+        similarity_score=category_scores["NON_ECR"], 
+        is_valid=(category_scores["NON_ECR"] >= 0.95)
+    )
+    
+    db.add_all([id_result, addr_result, non_ecr_result])
 
-        total_avg_score = sum(comparisons_avg) / len(comparisons_avg) if comparisons_avg else 0.0
-    else:
-        total_avg_score = 1.0
+    # Final Eligibility
+    eligible, message = determine_final_eligibility(overall_score, category_scores)
 
-    session.overall_score = total_avg_score
-    eligible, message = determine_eligibility(total_avg_score)
+    session.overall_score = overall_score
     session.eligible = eligible
     session.message = message
+    session.category_scores = category_scores
     db.add(session)
     db.commit()
 
     return VerifyResponse(
         session_id=session_id,
-        overall_score=total_avg_score,
+        overall_score=overall_score,
         eligible=eligible,
-        message=message
+        message=message,
+        category_scores=category_scores
     )
